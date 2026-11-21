@@ -21,11 +21,12 @@
   button{cursor:pointer;font-family:inherit;}
   input,select,textarea{font-family:inherit;font-size:15px;padding:9px 10px;border:1px solid var(--cor-borda);border-radius:8px;width:100%;background:var(--cor-card);color:var(--cor-texto);}
   label{display:block;font-size:13px;color:var(--cor-texto-suave);margin:10px 0 4px;}
-  /* Campo de valor da aba Entradas: sem as setinhas de +/- do number
-     padrão (atrapalham mais do que ajudam — fácil de clicar sem querer e
-     mudar o valor) e sem step forçando casas decimais. */
-  .entrada-tipo-valor::-webkit-inner-spin-button, .entrada-tipo-valor::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}
-  .entrada-tipo-valor{-moz-appearance:textfield;}
+  /* Nenhum campo numérico do sistema usa as setinhas de +/- do number
+     padrão do navegador (atrapalham mais do que ajudam — fácil de clicar
+     sem querer e mudar o valor digitado, principalmente em preço/valor em
+     R$). Regra global pra todo input type="number" da tela. */
+  input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}
+  input[type="number"]{-moz-appearance:textfield;}
   .btn{background:var(--cor-primaria);color:#fff;border:none;border-radius:8px;padding:10px 16px;font-size:15px;font-weight:600;}
   .btn:hover{background:var(--cor-primaria-escura);}
   .btn-secundario{background:var(--cor-card);color:var(--cor-texto);border:1px solid var(--cor-borda);border-radius:8px;padding:10px 16px;font-size:15px;}
@@ -343,6 +344,7 @@
       <h1>Entradas</h1>
       <div class="cartao">
         <p style="color:var(--cor-texto-suave);font-size:13px;margin-top:-6px;">Lance aqui o total vendido no dia, por forma de pagamento — sem precisar criar cada pedido individual. Some automaticamente com os pedidos fechados pelo sistema no relatório abaixo.</p>
+        <button type="button" class="btn-secundario" style="width:100%;margin-bottom:14px;" onclick="abrirAtalhoFiadoEntradas()">📒 Registrar pagamento de fiado</button>
         <label>Data</label>
         <input type="date" id="ent-data" onchange="carregarEntradaDoDia()">
         <div id="ent-tipos-lista" style="margin-top:10px;"></div>
@@ -1898,7 +1900,15 @@ async function abrirDetalhePedido(id){
       '</div>' +
       '<button class="btn" style="width:100%;margin-top:12px;" onclick="finalizarPedido(this,' + pedido.id + ',' + (pedido.numero_dia != null ? pedido.numero_dia : pedido.id) + ')">Fechar e receber pagamento</button>' +
       '<button class="btn-secundario" style="width:100%;margin-top:8px;" onclick="cancelarPedido(this,' + pedido.id + ',' + (pedido.numero_dia != null ? pedido.numero_dia : pedido.id) + ')">Cancelar pedido</button>'
-    ) : '')
+    ) : (pedido.status === 'finalizado' ? (
+      // Pedido fechado errado (forma de pagamento ou cliente do fiado
+      // trocados): reabre pro status "aberto" pra passar de novo pelo
+      // fluxo normal de fechamento — não existe edição de itens em
+      // nenhum pedido ainda, então reabrir só corrige pagamento/cliente.
+      '<p style="color:var(--cor-texto-suave);font-size:13px;margin-top:14px;">Fechou errado? Reabra pra corrigir a forma de pagamento/cliente e fechar de novo, ou cancele o pedido.</p>' +
+      '<button class="btn-secundario" style="width:100%;margin-top:4px;" onclick="reabrirPedido(this,' + pedido.id + ',' + (pedido.numero_dia != null ? pedido.numero_dia : pedido.id) + ')">↩️ Reabrir pedido</button>' +
+      '<button class="btn-secundario" style="width:100%;margin-top:8px;" onclick="cancelarPedido(this,' + pedido.id + ',' + (pedido.numero_dia != null ? pedido.numero_dia : pedido.id) + ')">Cancelar pedido</button>'
+    ) : ''))
   );
   document.getElementById('dp-btn-imprimir').addEventListener('click', () => imprimirPedido(pedido, itens));
   if(finalizavel){
@@ -1984,6 +1994,19 @@ async function cancelarPedido(botao, id, numeroDia){
   if(error){ destravarBotao(btn); mostrarToast('Erro ao cancelar pedido: ' + error.message, 'erro'); return; }
   mostrarToast('Pedido #' + numeroDia + ' cancelado.', 'sucesso');
   fecharModal(); carregarPedidos();
+}
+
+// Desfaz o fechamento de um pedido finalizado por engano (forma de
+// pagamento ou cliente do fiado errados, por exemplo): volta pro status
+// "aberto", que já passa de novo pelo fluxo normal em abrirDetalhePedido
+// (escolher forma de pagamento e fechar, ou cancelar).
+async function reabrirPedido(botao, id, numeroDia){
+  const btn = travarBotao(botao);
+  if(!btn) return;
+  const { error } = await db.from('pedidos').update({ status: 'aberto', fechado_em: null }).eq('id', id);
+  if(error){ destravarBotao(btn); mostrarToast('Erro ao reabrir pedido: ' + error.message, 'erro'); return; }
+  mostrarToast('Pedido #' + numeroDia + ' reaberto — escolha a forma de pagamento certa e feche de novo.', 'sucesso');
+  fecharModal(); carregarPedidos(); carregarInicio();
 }
 
 // =========================================================================
@@ -2437,6 +2460,32 @@ function abrirModalPagamentoFiado(clienteId, nomeCliente){
     mostrarToast('Pagamento registrado!', 'sucesso');
     fecharModal(); carregarFiados();
   });
+}
+
+// Atalho pedido na aba Entradas: em vez de criar um fluxo novo de fiado,
+// só pede qual cliente antes de abrir o mesmo modal "Registrar pagamento"
+// que já existe na aba Fiados — sem escrita nova no banco, é a mesma
+// abrirModalPagamentoFiado de sempre.
+async function abrirAtalhoFiadoEntradas(){
+  const { data, error } = await db.from('fiado_saldo').select('*').eq('loja_id', meuPerfil.loja_id).order('nome');
+  if(error){ mostrarToast('Erro ao carregar fiados: ' + error.message, 'erro'); return; }
+  const devendo = (data || []).filter(c => Number(c.saldo) > 0);
+  abrirModal(
+    '<h2>Registrar pagamento de fiado</h2>' +
+    (devendo.length
+      ? '<label>Cliente</label>' +
+        '<select id="ent-fiado-cliente">' +
+          '<option value="">Selecione...</option>' +
+          devendo.map(c => '<option value="' + c.cliente_id + '" data-nome="' + escHtml(c.nome) + '">' + escHtml(c.nome) + ' — ' + formatarReais(c.saldo) + '</option>').join('') +
+        '</select>' +
+        '<button type="button" class="btn" style="width:100%;margin-top:16px;" onclick="continuarAtalhoFiadoEntradas()">Continuar</button>'
+      : '<p style="color:var(--cor-texto-suave);">Nenhum cliente com fiado em aberto.</p>')
+  );
+}
+function continuarAtalhoFiadoEntradas(){
+  const sel = document.getElementById('ent-fiado-cliente');
+  if(!sel.value){ mostrarToast('Selecione o cliente.', 'erro'); return; }
+  abrirModalPagamentoFiado(Number(sel.value), sel.selectedOptions[0].dataset.nome);
 }
 
 // =========================================================================
