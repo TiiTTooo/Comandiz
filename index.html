@@ -288,6 +288,13 @@
 
   <main id="conteudo">
 
+    <!-- Visível só pra admin "visitando" a loja de um cliente — ver
+         atualizarBannerVisitandoLoja()/adminEntrarComoLoja() no JS. -->
+    <div id="banner-visitando-loja" style="display:none;align-items:center;justify-content:space-between;gap:12px;background:#fff3cd;color:#664d03;padding:10px 16px;font-size:14px;font-weight:600;border-bottom:2px solid #ffecb5;">
+      <span>👁️ Você está visitando <strong id="banner-visitando-nome">—</strong> (modo suporte admin)</span>
+      <button class="btn-secundario btn-pequeno" onclick="voltarMinhaLoja()">Voltar pra minha loja</button>
+    </div>
+
     <!-- INÍCIO -->
     <section id="sec-inicio">
       <div class="inicio-cabecalho">
@@ -769,7 +776,7 @@ async function criarLoja(form){
 }
 
 async function entrarNoApp(){
-  const { data: loja } = await db.from('lojas').select('nome').eq('id', meuPerfil.loja_id).single();
+  const { data: loja } = await db.from('lojas').select('nome, corte_dia_hora').eq('id', meuPerfil.loja_id).single();
   if(!loja){
     // A única forma da loja não vir aqui, com o perfil já tendo um loja_id, é a
     // loja estar desativada (Migração 10 faz minha_loja_id() devolver NULL nesse
@@ -778,14 +785,53 @@ async function entrarNoApp(){
     document.getElementById('tela-loja-desativada').style.display = 'flex';
     return;
   }
+  // Dia de negócio dessa loja (0 = meia-noite, padrão). Precisa ser lido antes
+  // de qualquer tela que agrupe pedido por dia (Início entra logo em seguida
+  // via trocarAba). Ver dataNegocioISO()/limitesDiaNegocioUTC().
+  corteDiaHora = loja.corte_dia_hora || 0;
   document.getElementById('app').style.display = 'flex';
   document.getElementById('sidebar-loja-nome').textContent = loja.nome;
+  atualizarBannerVisitandoLoja();
   // Master começa escondido (o menu "☰ Mais" começa fechado) — quem for admin
   // só vê o botão depois de abrir o menu secundário. Ver alternarMenuSecundario().
   await Promise.all([carregarCardapioCache(), carregarFornecedoresCache(), carregarClientesCache()]);
   trocarAba('inicio');
   assinarRealtimePedidos();
   iniciarRelogioInicio();
+}
+
+// Barra de aviso mostrada só pra admin "visitando" a loja de outra pessoa
+// (ver admin_entrar_como_loja no banco) — sem isso seria fácil esquecer em
+// qual loja está operando e lançar/editar algo no lugar errado.
+function atualizarBannerVisitandoLoja(){
+  const banner = document.getElementById('banner-visitando-loja');
+  if(!banner) return;
+  if(meuPerfil.loja_id_original){
+    document.getElementById('banner-visitando-nome').textContent = document.getElementById('sidebar-loja-nome').textContent;
+    banner.style.display = 'flex';
+  } else {
+    banner.style.display = 'none';
+  }
+}
+
+// Só pra conta admin: entra operacionalmente numa loja de cliente (pra dar
+// suporte vendo Pedidos/Entradas/Relatórios de verdade) trocando o próprio
+// loja_id do perfil — guarda a loja original no banco (admin_entrar_como_loja)
+// pra "Voltar pra minha loja" funcionar depois. Recarrega a página inteira
+// de propósito: é o mesmo motivo do sair() — todo cache em memória (cardápio,
+// fornecedores, clientes, assinatura realtime) é por loja, então só trocar o
+// valor em memória arriscaria misturar dado de uma loja com o de outra.
+async function adminEntrarComoLoja(lojaId, nomeLoja){
+  if(!confirm('Entrar como "' + nomeLoja + '"? Você vai operar o Comandiz como essa loja até clicar em "Voltar pra minha loja".')) return;
+  const { error } = await db.rpc('admin_entrar_como_loja', { p_loja_id: lojaId });
+  if(error){ mostrarToast('Erro: ' + error.message, 'erro'); return; }
+  window.location.reload();
+}
+
+async function voltarMinhaLoja(){
+  const { error } = await db.rpc('admin_voltar_minha_loja');
+  if(error){ mostrarToast('Erro: ' + error.message, 'erro'); return; }
+  window.location.reload();
 }
 
 // =========================================================================
@@ -951,36 +997,55 @@ function dataLocalISO(d){
   return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0');
 }
 
-// Converte um intervalo de datas locais ("YYYY-MM-DD", de um <input type=date>
-// ou de dataLocalISO) nos limites UTC certos pra comparar com colunas
-// timestamptz tipo pedidos.criado_em. Comparar a string "2026-11-26T23:59:59"
-// direto (sem fuso) faz o Postgres interpretar como UTC — e no fuso do Brasil
-// (UTC-3) isso corta as últimas ~3h do dia local da consulta (pedido lançado
-// às 22h ficava de fora do relatório do próprio dia, e em dias com movimento
-// só à noite o relatório saía inteiro zerado). new Date(ano,mes,dia,h,m,s) usa
-// o fuso do navegador, então o toISOString() já manda o instante UTC certo.
-function limitesDiaLocalUTC(dataInicioStr, dataFimStr){
+// Hora (0-23, fuso local) em que o "dia de negócio" da loja vira — pedido
+// feito antes desse horário ainda conta pro dia anterior (ex: corte=2 e
+// pedido às 01h, ainda é o dia de ontem pra essa loja). Vem de
+// lojas.corte_dia_hora e é preenchido em entrarNoApp(); precisa bater com o
+// corte usado pelo gatilho definir_numero_diario_pedido() no banco, senão o
+// "hoje" daqui e o numero_dia de lá divergem.
+let corteDiaHora = 0;
+
+// Mesma ideia de dataLocalISO, mas descontando o corte da loja antes de ler
+// o dia — usar sempre que for decidir "a que dia esse pedido/horário
+// pertence" (agrupar relatório, filtrar "hoje" etc.), nunca só pra exibir
+// uma data na tela.
+function dataNegocioISO(d){
+  const dt = (d instanceof Date) ? d : new Date(d);
+  return dataLocalISO(new Date(dt.getTime() - corteDiaHora * 3600000));
+}
+
+// Converte um intervalo de "dias de negócio" ("YYYY-MM-DD", de um
+// <input type=date> ou de dataNegocioISO) nos limites UTC certos pra
+// comparar com colunas timestamptz tipo pedidos.criado_em. Comparar a string
+// "2026-11-26T23:59:59" direto (sem fuso) faz o Postgres interpretar como
+// UTC — e no fuso do Brasil (UTC-3) isso corta as últimas horas do dia local
+// da consulta (pedido lançado à noite ficava de fora do relatório do próprio
+// dia, e em dias com movimento só à noite o relatório saía inteiro zerado).
+// new Date(ano,mes,dia,h,m,s) usa o fuso do navegador, então o toISOString()
+// já manda o instante UTC certo. O fim é EXCLUSIVO (início do dia de negócio
+// seguinte ao "fim") — comparar com .lt(), nunca .lte().
+function limitesDiaNegocioUTC(dataInicioStr, dataFimStr){
   const [yi, mi, di] = dataInicioStr.split('-').map(Number);
   const [yf, mf, df] = dataFimStr.split('-').map(Number);
-  const inicio = new Date(yi, mi - 1, di, 0, 0, 0, 0);
-  const fim = new Date(yf, mf - 1, df, 23, 59, 59, 999);
-  return { inicioISO: inicio.toISOString(), fimISO: fim.toISOString() };
+  const inicio = new Date(yi, mi - 1, di, corteDiaHora, 0, 0, 0);
+  const fimExclusivo = new Date(yf, mf - 1, df + 1, corteDiaHora, 0, 0, 0);
+  return { inicioISO: inicio.toISOString(), fimExclusivoISO: fimExclusivo.toISOString() };
 }
 
 async function carregarInicio(){
   const agora = new Date();
-  const hojeStr = dataLocalISO(agora);
+  const hojeStr = dataNegocioISO(agora);
   const inicioSemana = new Date(agora);
   inicioSemana.setDate(inicioSemana.getDate() - 6);
-  const inicioSemanaStr = dataLocalISO(inicioSemana);
+  const inicioSemanaStr = dataNegocioISO(inicioSemana);
   const inicioMesStr = hojeStr.slice(0,7) + '-01';
 
-  const { inicioISO: inicioSemanaISO, fimISO: fimHojeISO } = limitesDiaLocalUTC(inicioSemanaStr, hojeStr);
+  const { inicioISO: inicioSemanaISO, fimExclusivoISO: fimHojeExclusivoISO } = limitesDiaNegocioUTC(inicioSemanaStr, hojeStr);
   const { data: pedidosSemana, error: e1 } = await db.from('pedidos')
     .select('total, forma_pagamento, status, criado_em')
     .eq('loja_id', meuPerfil.loja_id)
     .gte('criado_em', inicioSemanaISO)
-    .lte('criado_em', fimHojeISO);
+    .lt('criado_em', fimHojeExclusivoISO);
   if(e1){ mostrarToast('Erro ao carregar início: ' + e1.message, 'erro'); return; }
 
   // Lançamentos manuais (aba Entradas) também são venda de verdade — quem
@@ -1001,7 +1066,7 @@ async function carregarInicio(){
   const manualSemana = somaManuais(inicioSemanaStr);
   const manualMes = somaManuais(inicioMesStr);
 
-  const pedidosHoje = (pedidosSemana || []).filter(p => dataLocalISO(p.criado_em) === hojeStr);
+  const pedidosHoje = (pedidosSemana || []).filter(p => dataNegocioISO(p.criado_em) === hojeStr);
   const finalizadosHoje = pedidosHoje.filter(p => p.status === 'finalizado');
   const totalHoje = finalizadosHoje.reduce((s,p) => s + Number(p.total), 0) + manualHoje;
   const abertos = pedidosHoje.filter(p => p.status === 'aberto' || p.status === 'pronto').length;
@@ -1029,13 +1094,13 @@ async function carregarInicio(){
   // finalizado, incluindo fiado, MAIS os lançamentos manuais da aba Entradas
   // nesse mesmo período — é volume de venda, não caixa recebido (quem quiser
   // só o que virou dinheiro de fato usa a aba Entradas).
-  const { inicioISO: inicioMesISO } = limitesDiaLocalUTC(inicioMesStr, hojeStr);
+  const { inicioISO: inicioMesISO } = limitesDiaNegocioUTC(inicioMesStr, hojeStr);
   const { data: pedidosMes, error: e1b } = await db.from('pedidos')
     .select('total')
     .eq('loja_id', meuPerfil.loja_id)
     .eq('status', 'finalizado')
     .gte('criado_em', inicioMesISO)
-    .lte('criado_em', fimHojeISO);
+    .lt('criado_em', fimHojeExclusivoISO);
   if(e1b){ mostrarToast('Erro ao carregar início: ' + e1b.message, 'erro'); return; }
   const vendidoMes = (pedidosMes || []).reduce((s,p) => s + Number(p.total), 0) + manualMes;
 
@@ -1089,15 +1154,15 @@ async function carregarGraficoInicio(periodo){
   document.querySelectorAll('#grafico-periodos .forma-btn').forEach(b => b.classList.toggle('selecionada', b.dataset.periodo === periodo));
 
   const { inicio, fim } = calcularIntervaloGrafico(periodo);
-  const inicioStr = dataLocalISO(inicio);
-  const fimStr = dataLocalISO(fim);
+  const inicioStr = dataNegocioISO(inicio);
+  const fimStr = dataNegocioISO(fim);
   const porMes = periodo === '3meses' || periodo === '6meses' || periodo === '1ano';
 
-  const { inicioISO: inicioGraficoISO, fimISO: fimGraficoISO } = limitesDiaLocalUTC(inicioStr, fimStr);
+  const { inicioISO: inicioGraficoISO, fimExclusivoISO: fimGraficoExclusivoISO } = limitesDiaNegocioUTC(inicioStr, fimStr);
   const { data: pedidos, error: e1 } = await db.from('pedidos')
     .select('total, criado_em')
     .eq('loja_id', meuPerfil.loja_id).eq('status', 'finalizado')
-    .gte('criado_em', inicioGraficoISO).lte('criado_em', fimGraficoISO);
+    .gte('criado_em', inicioGraficoISO).lt('criado_em', fimGraficoExclusivoISO);
   if(e1){ mostrarToast('Erro ao carregar gráfico: ' + e1.message, 'erro'); return; }
 
   const { data: despesas, error: e2 } = await db.from('despesas')
@@ -1111,7 +1176,7 @@ async function carregarGraficoInicio(periodo){
 
   const vendasPorChave = {};
   (pedidos || []).forEach(p => {
-    const chave = chaveDe(dataLocalISO(p.criado_em));
+    const chave = chaveDe(dataNegocioISO(p.criado_em));
     vendasPorChave[chave] = (vendasPorChave[chave] || 0) + Number(p.total);
   });
   const despesasPorChave = {};
@@ -1122,11 +1187,21 @@ async function carregarGraficoInicio(periodo){
 
   // Monta a lista de "baldes" (um por dia ou um por mês, conforme o período)
   // entre início e fim, na ordem certa — inclusive os que não tiveram nenhuma
-  // venda/despesa (aparecem como barra zerada, não somem do eixo).
+  // venda/despesa (aparecem como barra zerada, não somem do eixo). Sempre a
+  // partir de inicioStr/fimStr (já no dia de negócio certo), nunca dos Date
+  // brutos de calcularIntervaloGrafico — perto do corte, o horário bruto de
+  // "agora" podia empurrar o balde um dia pra frente/trás em relação à chave
+  // usada pra somar vendas acima. Meio-dia evita qualquer tropeço de horário
+  // de verão ao somar dias/meses.
+  const [iyg, img, idg] = inicioStr.split('-').map(Number);
+  const [fyg, fmg, fdg] = fimStr.split('-').map(Number);
+  const inicioCursorBase = new Date(iyg, img - 1, idg, 12, 0, 0);
+  const fimCursorBase = new Date(fyg, fmg - 1, fdg, 12, 0, 0);
+
   const baldes = [];
   if(porMes){
-    const cursor = new Date(inicio.getFullYear(), inicio.getMonth(), 1);
-    const limite = new Date(fim.getFullYear(), fim.getMonth(), 1);
+    const cursor = new Date(inicioCursorBase.getFullYear(), inicioCursorBase.getMonth(), 1);
+    const limite = new Date(fimCursorBase.getFullYear(), fimCursorBase.getMonth(), 1);
     while(cursor <= limite){
       baldes.push({
         chave: cursor.getFullYear() + '-' + String(cursor.getMonth() + 1).padStart(2, '0'),
@@ -1135,8 +1210,8 @@ async function carregarGraficoInicio(periodo){
       cursor.setMonth(cursor.getMonth() + 1);
     }
   } else {
-    const cursor = new Date(inicio);
-    while(cursor <= fim){
+    const cursor = new Date(inicioCursorBase);
+    while(cursor <= fimCursorBase){
       baldes.push({
         chave: dataLocalISO(cursor),
         rotulo: String(cursor.getDate()).padStart(2, '0') + '/' + String(cursor.getMonth() + 1).padStart(2, '0')
@@ -2070,7 +2145,7 @@ function adicionarTipoEntrada(nome, valor){
 }
 
 async function carregarEntradas(){
-  document.getElementById('ent-data').value = dataLocalISO(new Date());
+  document.getElementById('ent-data').value = dataNegocioISO(new Date());
   await carregarEntradaDoDia();
   const btnDia = document.querySelector('#ent-atalhos .forma-btn');
   if(btnDia) aplicarAtalhoEntradas('dia', btnDia);
@@ -2128,12 +2203,12 @@ function aplicarAtalhoEntradas(tipo, botaoClicado){
   const hoje = new Date();
   let inicio, fim;
   if(tipo === 'dia'){
-    inicio = fim = dataLocalISO(hoje);
+    inicio = fim = dataNegocioISO(hoje);
   } else if(tipo === 'semana'){
     const seteDiasAtras = new Date(hoje); seteDiasAtras.setDate(seteDiasAtras.getDate() - 6);
-    inicio = dataLocalISO(seteDiasAtras); fim = dataLocalISO(hoje);
+    inicio = dataNegocioISO(seteDiasAtras); fim = dataNegocioISO(hoje);
   } else if(tipo === 'mes'){
-    inicio = dataLocalISO(hoje).slice(0, 7) + '-01'; fim = dataLocalISO(hoje);
+    inicio = dataNegocioISO(hoje).slice(0, 7) + '-01'; fim = dataNegocioISO(hoje);
   } else {
     return;
   }
@@ -2164,10 +2239,10 @@ async function carregarRelatorioEntradas(){
   // fiado é pago (baixa), e isso é contado à parte logo abaixo — pela DATA DO
   // PAGAMENTO, não pela data da venda original, porque é nesse dia que o
   // caixa efetivamente recebe o valor.
-  const { inicioISO: inicioEntradasRelISO, fimISO: fimEntradasRelISO } = limitesDiaLocalUTC(inicio, fim);
+  const { inicioISO: inicioEntradasRelISO, fimExclusivoISO: fimEntradasRelExclusivoISO } = limitesDiaNegocioUTC(inicio, fim);
   const { data: pedidos, error: e2 } = await db.from('pedidos')
     .select('total, forma_pagamento').eq('loja_id', meuPerfil.loja_id).eq('status', 'finalizado')
-    .gte('criado_em', inicioEntradasRelISO).lte('criado_em', fimEntradasRelISO);
+    .gte('criado_em', inicioEntradasRelISO).lt('criado_em', fimEntradasRelExclusivoISO);
   if(e2){ mostrarToast('Erro ao gerar relatório: ' + e2.message, 'erro'); return; }
 
   const { data: fiados, error: e3 } = await db.from('fiado_pagamentos')
@@ -2655,15 +2730,15 @@ function aplicarAtalhoRelatorio(tipo, botaoClicado){
   const hoje = new Date();
   let inicio, fim;
   if(tipo === 'hoje'){
-    inicio = fim = dataLocalISO(hoje);
+    inicio = fim = dataNegocioISO(hoje);
   } else if(tipo === 'ontem'){
     const ontem = new Date(hoje); ontem.setDate(ontem.getDate() - 1);
-    inicio = fim = dataLocalISO(ontem);
+    inicio = fim = dataNegocioISO(ontem);
   } else if(tipo === 'semana'){
     const seteDiasAtras = new Date(hoje); seteDiasAtras.setDate(seteDiasAtras.getDate() - 6);
-    inicio = dataLocalISO(seteDiasAtras); fim = dataLocalISO(hoje);
+    inicio = dataNegocioISO(seteDiasAtras); fim = dataNegocioISO(hoje);
   } else if(tipo === 'mes'){
-    inicio = dataLocalISO(hoje).slice(0, 7) + '-01'; fim = dataLocalISO(hoje);
+    inicio = dataNegocioISO(hoje).slice(0, 7) + '-01'; fim = dataNegocioISO(hoje);
   } else {
     return;
   }
@@ -2683,10 +2758,10 @@ async function carregarRelatorio(){
   const fim = document.getElementById('rel-fim').value;
   if(!inicio || !fim){ mostrarToast('Escolha o período.', 'erro'); return; }
 
-  const { inicioISO: inicioRelISO, fimISO: fimRelISO } = limitesDiaLocalUTC(inicio, fim);
+  const { inicioISO: inicioRelISO, fimExclusivoISO: fimRelExclusivoISO } = limitesDiaNegocioUTC(inicio, fim);
   const { data: pedidos, error: e1 } = await db.from('pedidos')
     .select('total, forma_pagamento').eq('loja_id', meuPerfil.loja_id).eq('status', 'finalizado')
-    .gte('criado_em', inicioRelISO).lte('criado_em', fimRelISO);
+    .gte('criado_em', inicioRelISO).lt('criado_em', fimRelExclusivoISO);
   if(e1){ mostrarToast('Erro ao gerar relatório: ' + e1.message, 'erro'); return; }
 
   // Lançamentos manuais (aba Entradas) entram nos mesmos totais — essa aba de
@@ -2908,7 +2983,9 @@ async function carregarMaster(){
     '<td>' + l.total_membros + '</td><td>' + l.total_pedidos + '</td>' +
     '<td><span class="badge badge-' + (l.ativa ? 'finalizado' : 'cancelado') + '">' + (l.ativa ? 'Ativa' : 'Inativa') + '</span></td>' +
     '<td>' + new Date(l.criado_em).toLocaleDateString('pt-BR') + '</td>' +
-    '<td><button class="btn-secundario btn-pequeno" onclick="alternarLojaAtivaMaster(' + l.loja_id + ',' + !l.ativa + ')">' + (l.ativa ? 'Desativar' : 'Ativar') + '</button></td></tr>'
+    '<td><button class="btn-secundario btn-pequeno" onclick="alternarLojaAtivaMaster(' + l.loja_id + ',' + !l.ativa + ')">' + (l.ativa ? 'Desativar' : 'Ativar') + '</button>' +
+    (l.loja_id !== meuPerfil.loja_id ? ' <button class="btn-secundario btn-pequeno" onclick="adminEntrarComoLoja(' + l.loja_id + ',\'' + escJs(l.nome) + '\')">Entrar como</button>' : ' <span style="color:var(--cor-texto-suave);">(você está aqui)</span>') +
+    '</td></tr>'
   )).join('') || '<tr><td colspan="8" style="color:var(--cor-texto-suave);">Nenhuma loja cadastrada ainda.</td></tr>';
 }
 
