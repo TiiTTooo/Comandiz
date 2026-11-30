@@ -106,6 +106,15 @@
   .stat{background:var(--cor-card);border:1px solid var(--cor-borda);border-radius:12px;padding:16px 18px;flex:1;min-width:150px;max-width:260px;}
   .stat .valor{font-size:24px;font-weight:700;}
   .stat .rotulo{font-size:12px;color:var(--cor-texto-suave);text-transform:uppercase;}
+  /* Variações usadas nos cartões de Relatórios (ver carregarRelatorio()) pra
+     destacar visualmente o que é bom (verde), o que pesa contra o caixa
+     (vermelho) e o que ainda não virou dinheiro (amarelo, o fiado). Cartão
+     normal (sem variação) continua igual em Início/Entradas/Fiados. */
+  .stat.stat-primario{background:#fff3ec;border-color:var(--cor-primaria);}
+  .stat.stat-positivo .valor{color:var(--cor-verde);}
+  .stat.stat-negativo .valor{color:var(--cor-vermelho);}
+  .stat.stat-alerta .valor{color:var(--cor-amarelo);}
+  .subtitulo-relatorio{font-size:13px;font-weight:700;color:var(--cor-texto-suave);text-transform:uppercase;letter-spacing:.03em;margin:22px 0 10px;}
 
   .modal-fundo{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);align-items:center;justify-content:center;z-index:100;padding:16px;}
   .modal-fundo.aberto{display:flex;}
@@ -490,7 +499,7 @@
           <div style="display:flex;align-items:flex-end;"><button class="btn" onclick="carregarRelatorio()">Gerar</button></div>
         </div>
       </div>
-      <div class="stats-row" id="relatorio-stats"></div>
+      <div id="relatorio-stats"></div>
     </section>
 
     <!-- USUÁRIOS -->
@@ -1327,8 +1336,8 @@ function configurarTooltipGrafico(canvas){
   canvas.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
 }
 
-function statCard(rotulo, valor){
-  return '<div class="stat"><div class="valor">' + valor + '</div><div class="rotulo">' + rotulo + '</div></div>';
+function statCard(rotulo, valor, classeExtra){
+  return '<div class="stat' + (classeExtra ? ' ' + classeExtra : '') + '"><div class="valor">' + valor + '</div><div class="rotulo">' + rotulo + '</div></div>';
 }
 
 // =========================================================================
@@ -1706,6 +1715,8 @@ function abrirModalNovoPedido(){
           '<input type="text" id="np-produto-busca" placeholder="Digite pra buscar ou clique na seta pra ver tudo" autocomplete="off" style="flex:1;" ' +
             'oninput="filtrarProdutosNovoPedido(this.value)" onfocus="filtrarProdutosNovoPedido(this.value)" ' +
             'onblur="esconderListaProdutosNovoPedidoComAtraso()">' +
+          '<button type="button" id="np-produto-limpar" class="btn-secundario" style="display:none;width:auto;padding:9px 12px;" ' +
+            'title="Remover item selecionado" onmousedown="event.preventDefault(); limparProdutoNovoPedido();">✕</button>' +
           '<button type="button" class="btn-secundario" style="width:auto;padding:9px 12px;" ' +
             'onmousedown="event.preventDefault(); alternarListaProdutosNovoPedido();">▾</button>' +
         '</div>' +
@@ -1786,7 +1797,21 @@ function selecionarProdutoNovoPedido(produtoId){
   document.getElementById('np-produto').value = produto.id;
   document.getElementById('np-produto-busca').value = produto.nome + ' — ' + formatarReais(produto.preco_venda);
   document.getElementById('np-produto-lista').style.display = 'none';
+  document.getElementById('np-produto-limpar').style.display = '';
   renderizarOpcoesProdutoNovoPedido(produto);
+}
+
+// Botão "✕" ao lado da busca: só aparece depois de selecionar um item (ver
+// selecionarProdutoNovoPedido()) — sem ele, pra trocar de ideia era preciso
+// apagar o texto na mão, e clicar de volta no campo só mostrava "Nenhum
+// produto encontrado" (o texto exibido já vem com o preço junto, não bate
+// com nome nenhum do cardápio).
+function limparProdutoNovoPedido(){
+  document.getElementById('np-produto').value = '';
+  document.getElementById('np-produto-busca').value = '';
+  document.getElementById('np-produto-lista').style.display = 'none';
+  document.getElementById('np-produto-limpar').style.display = 'none';
+  renderizarOpcoesProdutoNovoPedido(null);
 }
 
 // Sabor (rádio, só 1) e adicionais (checkbox, 0+) do produto selecionado —
@@ -1875,10 +1900,8 @@ function adicionarItemNovoPedido(){
     });
   }
   renderizarItensNovoPedido();
-  document.getElementById('np-produto').value = '';
-  document.getElementById('np-produto-busca').value = '';
+  limparProdutoNovoPedido();
   document.getElementById('np-qtd').value = 1;
-  renderizarOpcoesProdutoNovoPedido(null);
 }
 
 function removerItemNovoPedido(chave){
@@ -2901,13 +2924,34 @@ async function carregarRelatorio(){
   // senão o Líquido ficaria inflado com dinheiro que ainda não chegou.
   const totalFiado = porForma['fiado'] || 0;
   const recebidoCaixa = totalVendas - totalFiado;
+  const liquido = recebidoCaixa - totalDespesas;
 
-  let html = statCard('Total vendido', formatarReais(totalVendas)) +
-             statCard('Recebido em caixa', formatarReais(recebidoCaixa)) +
-             statCard('Fiado (a receber)', formatarReais(totalFiado)) +
-             statCard('Total despesas', formatarReais(totalDespesas)) +
-             statCard('Líquido em caixa', formatarReais(recebidoCaixa - totalDespesas));
-  Object.keys(porForma).filter(forma => forma !== 'fiado').forEach(forma => { html += statCard(forma, formatarReais(porForma[forma])); });
+  // Resumo do período: 1 cartão "hero" (total vendido, cor da marca) + verde
+  // pro que é bom pro caixa, vermelho pro que pesa contra, amarelo pro que
+  // ainda não virou dinheiro — só acende quando tem valor, fiado/despesa
+  // zerados ficam neutros. Ver variações .stat-* no <style>.
+  let html = '<div class="stats-row">' +
+    statCard('🛒 Total vendido', formatarReais(totalVendas), 'stat-primario') +
+    statCard('💰 Recebido em caixa', formatarReais(recebidoCaixa), 'stat-positivo') +
+    statCard('📒 Fiado (a receber)', formatarReais(totalFiado), totalFiado > 0 ? 'stat-alerta' : '') +
+    statCard('💸 Total despesas', formatarReais(totalDespesas), totalDespesas > 0 ? 'stat-negativo' : '') +
+    statCard('🧮 Líquido em caixa', formatarReais(liquido), liquido >= 0 ? 'stat-positivo' : 'stat-negativo') +
+  '</div>';
+
+  // Quebra por forma de pagamento em seção separada, com ícone — antes vinha
+  // tudo misturado numa fileira só junto com o resumo acima, ficava difícil
+  // de ler o que era o quê.
+  const ICONE_FORMA_RELATORIO = { dinheiro: '💵', pix: '⚡', debito: '🏧', credito: '💳' };
+  const ROTULO_FORMA_RELATORIO = { dinheiro: 'Dinheiro', pix: 'Pix', debito: 'Débito', credito: 'Crédito' };
+  const formasRecebidas = Object.keys(porForma).filter(forma => forma !== 'fiado');
+  if(formasRecebidas.length){
+    html += '<div class="subtitulo-relatorio">Por forma de pagamento</div><div class="stats-row">' +
+      formasRecebidas.map(forma => statCard(
+        (ICONE_FORMA_RELATORIO[forma] || '🔸') + ' ' + (ROTULO_FORMA_RELATORIO[forma] || forma),
+        formatarReais(porForma[forma])
+      )).join('') +
+    '</div>';
+  }
   document.getElementById('relatorio-stats').innerHTML = html;
 }
 
