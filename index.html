@@ -93,8 +93,10 @@
   #sidebar .nav-btn:hover{background:#332c23;}
   #sidebar .nav-btn.ativo{background:var(--cor-primaria);color:#fff;}
   #sidebar .loja-nome{font-size:12px;color:#9c9488;padding:0 8px 14px;border-bottom:1px solid #3a332a;margin-bottom:10px;}
-  /* Itens de uso esporádico (cadastro/configuração) só aparecem depois que a
-     pessoa clica em "☰ Mais" — ver alternarMenuSecundario(). */
+  /* Itens de uso esporádico (cadastro/configuração) ficam escondidos até a
+     pessoa clicar em "☰ Mais" — no celular começam assim; no computador já
+     começam visíveis (ver entrarNoApp()/mobileAtual()). A classe abaixo é só
+     o mecanismo de mostrar/esconder — ver alternarMenuSecundario(). */
   #sidebar .nav-secundario{display:none;}
   #sidebar.mostrar-secundarios .nav-secundario{display:block;}
   #sidebar .sair{margin-top:20px;border-top:1px solid #3a332a;padding-top:14px;}
@@ -264,14 +266,15 @@
     <button class="nav-btn" data-aba="entradas" onclick="trocarAba('entradas')">💰 Entradas</button>
     <button class="nav-btn" data-aba="cozinha" onclick="trocarAba('cozinha')">🍳 Cozinha</button>
     <button class="nav-btn" data-aba="relatorios" onclick="trocarAba('relatorios')">📊 Relatórios</button>
+    <button class="nav-btn" data-aba="fiados" onclick="trocarAba('fiados')">📒 Fiados</button>
     <!-- O resto (uso menos frequente) fica escondido até clicar aqui — ver
-         alternarMenuSecundario(). Início/Pedidos/Entradas/Cozinha/Relatórios
-         são as telas do dia a dia; o resto é configuração/cadastro esporádico. -->
+         alternarMenuSecundario(). Início/Pedidos/Entradas/Cozinha/Relatórios/
+         Fiados são as telas do dia a dia; o resto é configuração/cadastro
+         esporádico. -->
     <button class="nav-btn" id="nav-toggle-secundarios" onclick="alternarMenuSecundario()">☰ Mais</button>
     <button class="nav-btn nav-secundario" data-aba="cardapio" onclick="trocarAba('cardapio')">📋 Cardápio</button>
     <button class="nav-btn nav-secundario" data-aba="estoque" onclick="trocarAba('estoque')">📦 Estoque</button>
     <button class="nav-btn nav-secundario" data-aba="despesas" onclick="trocarAba('despesas')">💸 Despesas</button>
-    <button class="nav-btn nav-secundario" data-aba="fiados" onclick="trocarAba('fiados')">📒 Fiados</button>
     <button class="nav-btn nav-secundario" data-aba="fornecedores" onclick="trocarAba('fornecedores')">🚚 Fornecedores</button>
     <button class="nav-btn nav-secundario" data-aba="usuarios" onclick="trocarAba('usuarios')">👥 Usuários</button>
     <button class="nav-btn nav-secundario" data-aba="minha-loja" onclick="trocarAba('minha-loja')">🏪 Minha Loja</button>
@@ -792,8 +795,11 @@ async function entrarNoApp(){
   document.getElementById('app').style.display = 'flex';
   document.getElementById('sidebar-loja-nome').textContent = loja.nome;
   atualizarBannerVisitandoLoja();
-  // Master começa escondido (o menu "☰ Mais" começa fechado) — quem for admin
-  // só vê o botão depois de abrir o menu secundário. Ver alternarMenuSecundario().
+  // No celular, Master começa escondido junto com o resto do menu "☰ Mais" —
+  // só abre quando a pessoa clica (ver alternarMenuSecundario()). No computador
+  // tem espaço de sobra na lateral, então a barra já abre com tudo visível,
+  // Master incluso se a conta for admin — ver mobileAtual()/trocarAba().
+  if(!mobileAtual()) alternarMenuSecundario();
   await Promise.all([carregarCardapioCache(), carregarFornecedoresCache(), carregarClientesCache()]);
   trocarAba('inicio');
   assinarRealtimePedidos();
@@ -837,14 +843,23 @@ async function voltarMinhaLoja(){
 // =========================================================================
 // NAVEGAÇÃO
 // =========================================================================
+// Breakpoint em que a barra lateral vira linha de botões no topo (ver media
+// query #app/#sidebar lá no <style> — tem que ser o mesmo valor que lá).
+function mobileAtual(){
+  return window.matchMedia('(max-width: 760px)').matches;
+}
+
 function trocarAba(aba){
-  // Fecha o menu "Mais" ao escolher qualquer aba — sem isso, quem abria o menu
-  // pra alcançar um item escondido (ex: Despesas) via celular ficava com ele
+  // No celular, fecha o menu "Mais" ao escolher qualquer aba — sem isso, quem
+  // abria o menu pra alcançar um item escondido (ex: Despesas) ficava com ele
   // expandido em TODAS as abas seguintes, já que nada nunca recolhia de volta.
   // No celular o menu fica empilhado ACIMA do conteúdo (não do lado, como no
   // computador), então isso empurrava a tela inteira pra baixo com 8+ botões
   // extras antes de mostrar qualquer coisa da aba escolhida.
-  fecharMenuSecundario();
+  // No computador tem espaço de sobra na lateral: o menu já começa todo aberto
+  // (ver entrarNoApp()) e só fecha se a pessoa clicar em "✕ Menos" — trocar de
+  // aba não deve fechar nada sozinho.
+  if(mobileAtual()) fecharMenuSecundario();
   document.querySelectorAll('#conteudo > section').forEach(s => s.style.display = 'none');
   document.querySelectorAll('.nav-btn[data-aba]').forEach(b => b.classList.remove('ativo'));
   document.getElementById('sec-' + aba).style.display = 'block';
