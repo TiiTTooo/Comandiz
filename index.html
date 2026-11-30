@@ -1975,24 +1975,11 @@ async function abrirDetalhePedido(id){
     '<div style="font-weight:700;">Total: ' + formatarReais(pedido.total) + '</div>' +
     '<button type="button" id="dp-btn-imprimir" class="btn-secundario" style="width:100%;margin-top:10px;">🖨️ Imprimir comanda</button>' +
     (finalizavel ? (
-      '<label style="margin-top:16px;">Forma de pagamento (pra fechar)</label>' +
-      '<input type="hidden" id="dp-pagamento" value="">' +
-      '<div class="forma-pagamento-botoes" id="dp-pagamento-botoes">' +
-        ['dinheiro:💵 Dinheiro','pix:⚡ Pix','debito:🏧 Cartão Débito','credito:💳 Cartão Crédito','fiado:📒 Fiado'].map(par => {
-          const [valor, rotulo] = par.split(':');
-          return '<button type="button" class="forma-btn" data-valor="' + valor + '" onclick="selecionarFormaPagamento(this,\'' + valor + '\')">' + rotulo + '</button>';
-        }).join('') +
-      '</div>' +
-      '<div id="dp-cliente-wrap" style="display:none;">' +
-        '<label>Cliente (pra quem vai o fiado)</label>' +
-        '<select id="dp-cliente" onchange="document.getElementById(\'dp-cliente-novo-wrap\').style.display = this.value===\'__novo__\'?\'block\':\'none\'">' +
-          '<option value="">Selecione...</option>' +
-          clientesCache.map(c => '<option value="' + c.id + '">' + escHtml(c.nome) + '</option>').join('') +
-          '<option value="__novo__">+ Novo cliente</option>' +
-        '</select>' +
-        '<div id="dp-cliente-novo-wrap" style="display:none;"><input type="text" id="dp-cliente-novo" placeholder="Nome do novo cliente"></div>' +
-      '</div>' +
-      '<button class="btn" style="width:100%;margin-top:12px;" onclick="finalizarPedido(this,' + pedido.id + ',' + (pedido.numero_dia != null ? pedido.numero_dia : pedido.id) + ')">Fechar e receber pagamento</button>' +
+      '<label style="margin-top:16px;">Pagamento (dá pra dividir em mais de uma forma — cada linha paga sua parte)</label>' +
+      '<div id="dp-pagamentos-lista" data-total="' + pedido.total + '"></div>' +
+      '<button type="button" class="btn-secundario btn-pequeno" style="margin-top:6px;" onclick="adicionarLinhaPagamento()">+ Adicionar forma de pagamento</button>' +
+      '<div id="dp-pagamentos-resumo" style="margin-top:10px;font-weight:700;"></div>' +
+      '<button class="btn" style="width:100%;margin-top:12px;" onclick="finalizarPedido(this,' + pedido.id + ',' + (pedido.numero_dia != null ? pedido.numero_dia : pedido.id) + ',' + pedido.total + ')">Fechar e receber pagamento</button>' +
       '<button class="btn-secundario" style="width:100%;margin-top:8px;" onclick="cancelarPedido(this,' + pedido.id + ',' + (pedido.numero_dia != null ? pedido.numero_dia : pedido.id) + ')">Cancelar pedido</button>'
     ) : (pedido.status === 'finalizado' ? (
       // Pedido fechado errado (forma de pagamento ou cliente do fiado
@@ -2006,8 +1993,7 @@ async function abrirDetalhePedido(id){
   );
   document.getElementById('dp-btn-imprimir').addEventListener('click', () => imprimirPedido(pedido, itens));
   if(finalizavel){
-    const primeiroBotao = document.querySelector('#dp-pagamento-botoes .forma-btn');
-    if(primeiroBotao) selecionarFormaPagamento(primeiroBotao, 'dinheiro');
+    adicionarLinhaPagamento(pedido.total);
   }
 }
 
@@ -2041,43 +2027,142 @@ function imprimirPedido(pedido, itens){
   window.print();
 }
 
-function selecionarFormaPagamento(botaoClicado, valor){
-  document.getElementById('dp-pagamento').value = valor;
-  document.querySelectorAll('#dp-pagamento-botoes .forma-btn').forEach(b => b.classList.remove('selecionada'));
-  botaoClicado.classList.add('selecionada');
-  document.getElementById('dp-cliente-wrap').style.display = valor === 'fiado' ? 'block' : 'none';
+// Pagamento dividido ao fechar um pedido: cada linha é uma forma de
+// pagamento + valor (dá pra adicionar quantas quiser — ex: metade em Pix,
+// metade em dinheiro, cada pessoa pagando a sua). ver finalizarPedido().
+const FORMAS_PAGAMENTO_FECHAMENTO = [
+  ['dinheiro','💵 Dinheiro'], ['pix','⚡ Pix'], ['debito','🏧 Cartão Débito'],
+  ['credito','💳 Cartão Crédito'], ['fiado','📒 Fiado']
+];
+
+function linhaPagamentoHtml(valorInicial){
+  return '<div class="pagamento-linha" style="display:flex;gap:6px;align-items:flex-start;margin-top:6px;flex-wrap:wrap;">' +
+    '<select class="pg-linha-forma" style="flex:1;min-width:120px;" onchange="onFormaLinhaPagamentoMudou(this)">' +
+      FORMAS_PAGAMENTO_FECHAMENTO.map(par => '<option value="' + par[0] + '">' + par[1] + '</option>').join('') +
+    '</select>' +
+    '<input type="number" step="0.01" class="pg-linha-valor" style="width:110px;" placeholder="Valor" value="' + (valorInicial != null ? valorInicial : '') + '" oninput="atualizarResumoPagamento()">' +
+    '<button type="button" class="btn-secundario btn-pequeno" onclick="removerLinhaPagamento(this)">✕</button>' +
+    '<div class="pg-linha-cliente-wrap" style="display:none;width:100%;">' +
+      '<select class="pg-linha-cliente" onchange="onClienteLinhaPagamentoMudou(this)">' +
+        '<option value="">Cliente pra quem vai o fiado...</option>' +
+        clientesCache.map(c => '<option value="' + c.id + '">' + escHtml(c.nome) + '</option>').join('') +
+        '<option value="__novo__">+ Novo cliente</option>' +
+      '</select>' +
+      '<input type="text" class="pg-linha-cliente-novo" style="display:none;margin-top:4px;" placeholder="Nome do novo cliente">' +
+    '</div>' +
+  '</div>';
 }
 
-async function finalizarPedido(botao, id, numeroDia){
-  const forma_pagamento = document.getElementById('dp-pagamento').value;
-  let cliente_id = null;
+function adicionarLinhaPagamento(valorInicial){
+  document.getElementById('dp-pagamentos-lista').insertAdjacentHTML('beforeend', linhaPagamentoHtml(valorInicial));
+  atualizarResumoPagamento();
+}
 
+function removerLinhaPagamento(botao){
+  botao.closest('.pagamento-linha').remove();
+  atualizarResumoPagamento();
+}
+
+function onFormaLinhaPagamentoMudou(select){
+  const linha = select.closest('.pagamento-linha');
+  linha.querySelector('.pg-linha-cliente-wrap').style.display = select.value === 'fiado' ? 'block' : 'none';
+}
+
+function onClienteLinhaPagamentoMudou(select){
+  const linha = select.closest('.pagamento-linha');
+  linha.querySelector('.pg-linha-cliente-novo').style.display = select.value === '__novo__' ? 'block' : 'none';
+}
+
+// Só um aviso visual de "já bate com o total?" — a validação que de fato
+// impede fechar com valor errado é em finalizarPedido().
+function atualizarResumoPagamento(){
+  const container = document.getElementById('dp-pagamentos-lista');
+  if(!container) return;
+  const total = Number(container.dataset.total) || 0;
+  const soma = Array.from(container.querySelectorAll('.pg-linha-valor')).reduce((s, el) => s + (Number(el.value) || 0), 0);
+  const resumo = document.getElementById('dp-pagamentos-resumo');
+  if(!resumo) return;
+  const diferenca = total - soma;
+  if(Math.abs(diferenca) < 0.01){
+    resumo.textContent = '✓ Soma bate com o total (' + formatarReais(total) + ')';
+    resumo.style.color = 'var(--cor-verde)';
+  } else if(diferenca > 0){
+    resumo.textContent = 'Falta ' + formatarReais(diferenca) + ' (total do pedido: ' + formatarReais(total) + ')';
+    resumo.style.color = 'var(--cor-vermelho)';
+  } else {
+    resumo.textContent = 'Sobrando ' + formatarReais(-diferenca) + ' (total do pedido: ' + formatarReais(total) + ')';
+    resumo.style.color = 'var(--cor-vermelho)';
+  }
+}
+
+async function finalizarPedido(botao, id, numeroDia, total){
   const btn = travarBotao(botao);
   if(!btn) return;
 
-  if(forma_pagamento === 'fiado'){
-    const selecionado = document.getElementById('dp-cliente').value;
-    if(selecionado === '__novo__'){
-      const nome = document.getElementById('dp-cliente-novo').value.trim();
-      if(!nome){ destravarBotao(btn); mostrarToast('Digite o nome do cliente pra registrar o fiado.', 'erro'); return; }
-      const { data: novoCliente, error: eCli } = await db.from('clientes')
-        .insert({ loja_id: meuPerfil.loja_id, nome }).select().single();
-      if(eCli){ destravarBotao(btn); mostrarToast('Erro ao cadastrar cliente: ' + eCli.message, 'erro'); return; }
-      cliente_id = novoCliente.id;
-      clientesCache.push(novoCliente);
-    } else if(selecionado){
-      cliente_id = Number(selecionado);
-    } else {
-      destravarBotao(btn);
-      mostrarToast('Selecione o cliente pra registrar o fiado.', 'erro'); return;
-    }
+  const linhasForm = Array.from(document.querySelectorAll('#dp-pagamentos-lista .pagamento-linha')).map(el => ({
+    forma: el.querySelector('.pg-linha-forma').value,
+    valor: Number(el.querySelector('.pg-linha-valor').value) || 0,
+    clienteSelect: el.querySelector('.pg-linha-cliente'),
+    clienteNovoInput: el.querySelector('.pg-linha-cliente-novo')
+  })).filter(l => l.valor > 0);
+
+  if(!linhasForm.length){ destravarBotao(btn); mostrarToast('Informe o valor recebido em pelo menos uma forma de pagamento.', 'erro'); return; }
+
+  const soma = linhasForm.reduce((s,l) => s + l.valor, 0);
+  if(Math.abs(soma - total) > 0.01){
+    destravarBotao(btn);
+    mostrarToast('A soma dos pagamentos (' + formatarReais(soma) + ') não bate com o total do pedido (' + formatarReais(total) + ').', 'erro');
+    return;
   }
 
+  // Resolve o cliente de cada linha fiado (pode cadastrar cliente novo na
+  // hora, igual já funcionava no fechamento de forma única).
+  const linhasResolvidas = [];
+  for(const l of linhasForm){
+    let cliente_id = null;
+    if(l.forma === 'fiado'){
+      const selecionado = l.clienteSelect ? l.clienteSelect.value : '';
+      if(selecionado === '__novo__'){
+        const nome = l.clienteNovoInput ? l.clienteNovoInput.value.trim() : '';
+        if(!nome){ destravarBotao(btn); mostrarToast('Digite o nome do cliente pra registrar o fiado.', 'erro'); return; }
+        const { data: novoCliente, error: eCli } = await db.from('clientes')
+          .insert({ loja_id: meuPerfil.loja_id, nome }).select().single();
+        if(eCli){ destravarBotao(btn); mostrarToast('Erro ao cadastrar cliente: ' + eCli.message, 'erro'); return; }
+        cliente_id = novoCliente.id;
+        clientesCache.push(novoCliente);
+      } else if(selecionado){
+        cliente_id = Number(selecionado);
+      } else {
+        destravarBotao(btn);
+        mostrarToast('Selecione o cliente pra registrar o fiado.', 'erro'); return;
+      }
+    }
+    linhasResolvidas.push({ forma_pagamento: l.forma, valor: l.valor, cliente_id });
+  }
+
+  // Apaga pagamentos antigos antes de inserir os novos — cobre o caso de
+  // reabrir um pedido fechado errado e fechar de novo (ver reabrirPedido()).
+  const { error: eDel } = await db.from('pedido_pagamentos').delete().eq('pedido_id', id);
+  if(eDel){ destravarBotao(btn); mostrarToast('Erro ao fechar pedido: ' + eDel.message, 'erro'); return; }
+
+  const { error: eIns } = await db.from('pedido_pagamentos').insert(
+    linhasResolvidas.map(l => ({ pedido_id: id, loja_id: meuPerfil.loja_id, forma_pagamento: l.forma_pagamento, valor: l.valor, cliente_id: l.cliente_id }))
+  );
+  if(eIns){ destravarBotao(btn); mostrarToast('Erro ao fechar pedido: ' + eIns.message, 'erro'); return; }
+
+  // pedidos.forma_pagamento/cliente_id viram só um resumo, pra quem ainda olhar
+  // essas colunas direto: forma única replica a própria forma, pagamento
+  // dividido vira 'dividido'. Quem deve e quanto de fiado mora de verdade em
+  // pedido_pagamentos/fiado_saldo, não mais aqui.
+  const fiadosResolvidos = linhasResolvidas.filter(l => l.forma_pagamento === 'fiado');
+  const formaResumo = linhasResolvidas.length === 1 ? linhasResolvidas[0].forma_pagamento : 'dividido';
+  const clienteResumo = fiadosResolvidos.length === 1 ? fiadosResolvidos[0].cliente_id : null;
+
   const { error } = await db.from('pedidos')
-    .update({ status: 'finalizado', forma_pagamento, cliente_id, fechado_em: new Date().toISOString() })
+    .update({ status: 'finalizado', forma_pagamento: formaResumo, cliente_id: clienteResumo, fechado_em: new Date().toISOString() })
     .eq('id', id);
   if(error){ destravarBotao(btn); mostrarToast('Erro ao fechar pedido: ' + error.message, 'erro'); return; }
-  mostrarToast(forma_pagamento === 'fiado' ? 'Pedido #' + numeroDia + ' fechado no fiado!' : 'Pedido #' + numeroDia + ' fechado!', 'sucesso');
+  mostrarToast(fiadosResolvidos.length ? 'Pedido #' + numeroDia + ' fechado (com fiado)!' : 'Pedido #' + numeroDia + ' fechado!', 'sucesso');
   fecharModal(); carregarPedidos(); carregarInicio();
 }
 
@@ -2239,10 +2324,17 @@ async function carregarRelatorioEntradas(){
   // fiado é pago (baixa), e isso é contado à parte logo abaixo — pela DATA DO
   // PAGAMENTO, não pela data da venda original, porque é nesse dia que o
   // caixa efetivamente recebe o valor.
+  // Lê de pedido_pagamentos (1 linha por forma usada em cada pedido), não de
+  // pedidos.total/forma_pagamento — com pagamento dividido, um pedido só de
+  // R$80 pode ter metade em Pix e metade em dinheiro, e cada forma precisa
+  // somar só a sua parte, não o pedido inteiro duas vezes.
   const { inicioISO: inicioEntradasRelISO, fimExclusivoISO: fimEntradasRelExclusivoISO } = limitesDiaNegocioUTC(inicio, fim);
-  const { data: pedidos, error: e2 } = await db.from('pedidos')
-    .select('total, forma_pagamento').eq('loja_id', meuPerfil.loja_id).eq('status', 'finalizado')
-    .gte('criado_em', inicioEntradasRelISO).lt('criado_em', fimEntradasRelExclusivoISO);
+  const { data: pedidos, error: e2 } = await db.from('pedido_pagamentos')
+    .select('forma_pagamento, valor, pedidos!inner(criado_em, status)')
+    .eq('loja_id', meuPerfil.loja_id)
+    .eq('pedidos.status', 'finalizado')
+    .gte('pedidos.criado_em', inicioEntradasRelISO)
+    .lt('pedidos.criado_em', fimEntradasRelExclusivoISO);
   if(e2){ mostrarToast('Erro ao gerar relatório: ' + e2.message, 'erro'); return; }
 
   const { data: fiados, error: e3 } = await db.from('fiado_pagamentos')
@@ -2254,7 +2346,7 @@ async function carregarRelatorioEntradas(){
   (manuais || []).forEach(l => { porFormaManual[l.forma_pagamento] = (porFormaManual[l.forma_pagamento] || 0) + Number(l.valor); });
   (pedidos || []).forEach(p => {
     if(p.forma_pagamento === 'fiado') return;
-    porFormaPedidos[p.forma_pagamento] = (porFormaPedidos[p.forma_pagamento] || 0) + Number(p.total);
+    porFormaPedidos[p.forma_pagamento] = (porFormaPedidos[p.forma_pagamento] || 0) + Number(p.valor);
   });
   (fiados || []).forEach(f => { porFormaFiado[f.forma_pagamento] = (porFormaFiado[f.forma_pagamento] || 0) + Number(f.valor); });
 
@@ -2758,10 +2850,15 @@ async function carregarRelatorio(){
   const fim = document.getElementById('rel-fim').value;
   if(!inicio || !fim){ mostrarToast('Escolha o período.', 'erro'); return; }
 
+  // Idem carregarRelatorioEntradas: lê de pedido_pagamentos pra respeitar
+  // pagamento dividido (cada forma soma só a parte que recebeu de verdade).
   const { inicioISO: inicioRelISO, fimExclusivoISO: fimRelExclusivoISO } = limitesDiaNegocioUTC(inicio, fim);
-  const { data: pedidos, error: e1 } = await db.from('pedidos')
-    .select('total, forma_pagamento').eq('loja_id', meuPerfil.loja_id).eq('status', 'finalizado')
-    .gte('criado_em', inicioRelISO).lt('criado_em', fimRelExclusivoISO);
+  const { data: pedidos, error: e1 } = await db.from('pedido_pagamentos')
+    .select('forma_pagamento, valor, pedidos!inner(criado_em, status)')
+    .eq('loja_id', meuPerfil.loja_id)
+    .eq('pedidos.status', 'finalizado')
+    .gte('pedidos.criado_em', inicioRelISO)
+    .lt('pedidos.criado_em', fimRelExclusivoISO);
   if(e1){ mostrarToast('Erro ao gerar relatório: ' + e1.message, 'erro'); return; }
 
   // Lançamentos manuais (aba Entradas) entram nos mesmos totais — essa aba de
@@ -2778,7 +2875,7 @@ async function carregarRelatorio(){
 
   const totalDespesas = (despesas || []).reduce((s,d) => s + Number(d.valor), 0);
   const porForma = {};
-  (pedidos || []).forEach(p => { porForma[p.forma_pagamento] = (porForma[p.forma_pagamento] || 0) + Number(p.total); });
+  (pedidos || []).forEach(p => { porForma[p.forma_pagamento] = (porForma[p.forma_pagamento] || 0) + Number(p.valor); });
   // Lançamento manual nunca é 'fiado' (fiado é sempre pedido ligado a um
   // cliente), então só soma em cima do que já tem pra cada forma.
   (manuais || []).forEach(m => { porForma[m.forma_pagamento] = (porForma[m.forma_pagamento] || 0) + Number(m.valor); });
