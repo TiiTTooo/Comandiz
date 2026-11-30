@@ -363,11 +363,14 @@
       <h1>Entradas</h1>
       <div class="cartao">
         <p style="color:var(--cor-texto-suave);font-size:13px;margin-top:-6px;">Lance aqui o total vendido no dia, por forma de pagamento — sem precisar criar cada pedido individual. Some automaticamente com os pedidos fechados pelo sistema no relatório abaixo.</p>
-        <button type="button" class="btn-secundario" style="width:100%;margin-bottom:14px;" onclick="abrirAtalhoFiadoEntradas()">📒 Registrar pagamento de fiado</button>
         <label>Data</label>
         <input type="date" id="ent-data" onchange="carregarEntradaDoDia()">
         <div id="ent-tipos-lista" style="margin-top:10px;"></div>
-        <button type="button" class="btn-secundario btn-pequeno" onclick="adicionarTipoEntrada()">+ Novo tipo de entrada (ex: Maquininha 1)</button>
+        <!-- Fica junto dos outros tipos (Dinheiro/Pix/Débito/Crédito), não mais
+             isolado lá em cima antes da Data — é só mais um lançamento do dia,
+             não precisa de destaque próprio. -->
+        <button type="button" class="btn-secundario" style="width:100%;margin-top:4px;" onclick="abrirAtalhoFiadoEntradas()">📒 Registrar pagamento de fiado</button>
+        <button type="button" class="btn-secundario btn-pequeno" style="margin-top:8px;" onclick="adicionarTipoEntrada()">+ Novo tipo de entrada (ex: Maquininha 1)</button>
         <div id="ent-soma-lancada" style="text-align:right;font-weight:700;margin-top:14px;">Soma lançada: R$ 0,00</div>
         <button class="btn" style="width:100%;margin-top:10px;" onclick="salvarEntradaManual(this)">Salvar entradas do dia</button>
       </div>
