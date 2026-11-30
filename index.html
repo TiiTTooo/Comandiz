@@ -951,6 +951,22 @@ function dataLocalISO(d){
   return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2,'0') + '-' + String(dt.getDate()).padStart(2,'0');
 }
 
+// Converte um intervalo de datas locais ("YYYY-MM-DD", de um <input type=date>
+// ou de dataLocalISO) nos limites UTC certos pra comparar com colunas
+// timestamptz tipo pedidos.criado_em. Comparar a string "2026-11-26T23:59:59"
+// direto (sem fuso) faz o Postgres interpretar como UTC — e no fuso do Brasil
+// (UTC-3) isso corta as últimas ~3h do dia local da consulta (pedido lançado
+// às 22h ficava de fora do relatório do próprio dia, e em dias com movimento
+// só à noite o relatório saía inteiro zerado). new Date(ano,mes,dia,h,m,s) usa
+// o fuso do navegador, então o toISOString() já manda o instante UTC certo.
+function limitesDiaLocalUTC(dataInicioStr, dataFimStr){
+  const [yi, mi, di] = dataInicioStr.split('-').map(Number);
+  const [yf, mf, df] = dataFimStr.split('-').map(Number);
+  const inicio = new Date(yi, mi - 1, di, 0, 0, 0, 0);
+  const fim = new Date(yf, mf - 1, df, 23, 59, 59, 999);
+  return { inicioISO: inicio.toISOString(), fimISO: fim.toISOString() };
+}
+
 async function carregarInicio(){
   const agora = new Date();
   const hojeStr = dataLocalISO(agora);
@@ -959,11 +975,12 @@ async function carregarInicio(){
   const inicioSemanaStr = dataLocalISO(inicioSemana);
   const inicioMesStr = hojeStr.slice(0,7) + '-01';
 
+  const { inicioISO: inicioSemanaISO, fimISO: fimHojeISO } = limitesDiaLocalUTC(inicioSemanaStr, hojeStr);
   const { data: pedidosSemana, error: e1 } = await db.from('pedidos')
     .select('total, forma_pagamento, status, criado_em')
     .eq('loja_id', meuPerfil.loja_id)
-    .gte('criado_em', inicioSemanaStr + 'T00:00:00')
-    .lte('criado_em', hojeStr + 'T23:59:59');
+    .gte('criado_em', inicioSemanaISO)
+    .lte('criado_em', fimHojeISO);
   if(e1){ mostrarToast('Erro ao carregar início: ' + e1.message, 'erro'); return; }
 
   // Lançamentos manuais (aba Entradas) também são venda de verdade — quem
@@ -1012,12 +1029,13 @@ async function carregarInicio(){
   // finalizado, incluindo fiado, MAIS os lançamentos manuais da aba Entradas
   // nesse mesmo período — é volume de venda, não caixa recebido (quem quiser
   // só o que virou dinheiro de fato usa a aba Entradas).
+  const { inicioISO: inicioMesISO } = limitesDiaLocalUTC(inicioMesStr, hojeStr);
   const { data: pedidosMes, error: e1b } = await db.from('pedidos')
     .select('total')
     .eq('loja_id', meuPerfil.loja_id)
     .eq('status', 'finalizado')
-    .gte('criado_em', inicioMesStr + 'T00:00:00')
-    .lte('criado_em', hojeStr + 'T23:59:59');
+    .gte('criado_em', inicioMesISO)
+    .lte('criado_em', fimHojeISO);
   if(e1b){ mostrarToast('Erro ao carregar início: ' + e1b.message, 'erro'); return; }
   const vendidoMes = (pedidosMes || []).reduce((s,p) => s + Number(p.total), 0) + manualMes;
 
@@ -1075,10 +1093,11 @@ async function carregarGraficoInicio(periodo){
   const fimStr = dataLocalISO(fim);
   const porMes = periodo === '3meses' || periodo === '6meses' || periodo === '1ano';
 
+  const { inicioISO: inicioGraficoISO, fimISO: fimGraficoISO } = limitesDiaLocalUTC(inicioStr, fimStr);
   const { data: pedidos, error: e1 } = await db.from('pedidos')
     .select('total, criado_em')
     .eq('loja_id', meuPerfil.loja_id).eq('status', 'finalizado')
-    .gte('criado_em', inicioStr + 'T00:00:00').lte('criado_em', fimStr + 'T23:59:59');
+    .gte('criado_em', inicioGraficoISO).lte('criado_em', fimGraficoISO);
   if(e1){ mostrarToast('Erro ao carregar gráfico: ' + e1.message, 'erro'); return; }
 
   const { data: despesas, error: e2 } = await db.from('despesas')
@@ -2145,9 +2164,10 @@ async function carregarRelatorioEntradas(){
   // fiado é pago (baixa), e isso é contado à parte logo abaixo — pela DATA DO
   // PAGAMENTO, não pela data da venda original, porque é nesse dia que o
   // caixa efetivamente recebe o valor.
+  const { inicioISO: inicioEntradasRelISO, fimISO: fimEntradasRelISO } = limitesDiaLocalUTC(inicio, fim);
   const { data: pedidos, error: e2 } = await db.from('pedidos')
     .select('total, forma_pagamento').eq('loja_id', meuPerfil.loja_id).eq('status', 'finalizado')
-    .gte('criado_em', inicio + 'T00:00:00').lte('criado_em', fim + 'T23:59:59');
+    .gte('criado_em', inicioEntradasRelISO).lte('criado_em', fimEntradasRelISO);
   if(e2){ mostrarToast('Erro ao gerar relatório: ' + e2.message, 'erro'); return; }
 
   const { data: fiados, error: e3 } = await db.from('fiado_pagamentos')
@@ -2663,9 +2683,10 @@ async function carregarRelatorio(){
   const fim = document.getElementById('rel-fim').value;
   if(!inicio || !fim){ mostrarToast('Escolha o período.', 'erro'); return; }
 
+  const { inicioISO: inicioRelISO, fimISO: fimRelISO } = limitesDiaLocalUTC(inicio, fim);
   const { data: pedidos, error: e1 } = await db.from('pedidos')
     .select('total, forma_pagamento').eq('loja_id', meuPerfil.loja_id).eq('status', 'finalizado')
-    .gte('criado_em', inicio + 'T00:00:00').lte('criado_em', fim + 'T23:59:59');
+    .gte('criado_em', inicioRelISO).lte('criado_em', fimRelISO);
   if(e1){ mostrarToast('Erro ao gerar relatório: ' + e1.message, 'erro'); return; }
 
   // Lançamentos manuais (aba Entradas) entram nos mesmos totais — essa aba de
